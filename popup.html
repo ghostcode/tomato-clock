@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>番茄时钟</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+
+    <!-- ========== 标签页导航 ========== -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="timer">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <polyline points="12 6 12 12 16 14"/>
+        </svg>
+        <span>计时</span>
+      </button>
+      <button class="tab" data-tab="tasks">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 11l3 3L22 4"/>
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+        </svg>
+        <span>任务</span>
+      </button>
+      <button class="tab" data-tab="stats">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="18" y1="20" x2="18" y2="10"/>
+          <line x1="12" y1="20" x2="12" y2="4"/>
+          <line x1="6" y1="20" x2="6" y2="14"/>
+        </svg>
+        <span>统计</span>
+      </button>
+      <button class="tab" data-tab="settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+        </svg>
+        <span>设置</span>
+      </button>
+    </nav>
+
+    <!-- ========== 计时器页面 ========== -->
+    <div class="page active" id="page-timer">
+      <!-- 阶段提示 -->
+      <div class="phase-indicator" id="phaseIndicator">
+        <span id="phaseLabel">准备开始</span>
+        <span class="pomodoro-dots" id="pomodoroDots"></span>
+      </div>
+
+      <!-- 圆形计时器 -->
+      <div class="timer-ring-container">
+        <svg class="timer-ring" viewBox="0 0 200 200">
+          <circle class="ring-bg" cx="100" cy="100" r="90"/>
+          <circle class="ring-progress" id="ringProgress" cx="100" cy="100" r="90"
+                  stroke-dasharray="565.49" stroke-dashoffset="565.49"/>
+        </svg>
+        <div class="timer-display">
+          <span class="timer-time" id="timerTime">25:00</span>
+          <span class="timer-task" id="timerTask">选择任务开始专注</span>
+        </div>
+      </div>
+
+      <!-- 控制按钮 -->
+      <div class="controls">
+        <button class="btn btn-primary btn-lg" id="btnStart">开始专注</button>
+        <button class="btn btn-secondary" id="btnPause" style="display:none">暂停</button>
+        <button class="btn btn-ghost" id="btnReset">重置</button>
+        <button class="btn btn-ghost" id="btnSkip" style="display:none">跳过</button>
+      </div>
+
+      <!-- 快速任务选择 -->
+      <div class="quick-task" id="quickTask">
+        <select id="taskSelect">
+          <option value="">-- 选择任务 --</option>
+        </select>
+      </div>
+
+      <!-- 声音控制 -->
+      <div class="sound-bar" id="soundBar">
+        <button class="btn-icon" id="btnSound" title="白噪音">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+        </button>
+        <span class="sound-label" id="soundLabel">雨声</span>
+      </div>
+    </div>
+
+    <!-- ========== 任务页面 ========== -->
+    <div class="page" id="page-tasks">
+      <div class="task-input-row">
+        <input type="text" id="taskInput" placeholder="添加新任务..." maxlength="100">
+        <button class="btn btn-primary" id="btnAddTask">添加</button>
+      </div>
+      <div class="task-list" id="taskList">
+        <div class="empty-state">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.3">
+            <path d="M9 11l3 3L22 4"/>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+          </svg>
+          <p>暂无任务，添加一个吧</p>
+        </div>
+      </div>
+      <div class="task-stats-row" id="taskStatsRow" style="display:none">
+        <span>已完成: <strong id="taskCompletedCount">0</strong></span>
+        <span>总计: <strong id="taskTotalCount">0</strong></span>
+        <button class="btn btn-ghost btn-sm" id="btnClearDone">清除已完成</button>
+      </div>
+    </div>
+
+    <!-- ========== 统计页面 ========== -->
+    <div class="page" id="page-stats">
+      <div class="stats-summary">
+        <div class="stat-card">
+          <span class="stat-value" id="statTodayMinutes">0</span>
+          <span class="stat-label">今日专注 (分钟)</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="statTodayPomodoros">0</span>
+          <span class="stat-label">今日番茄数</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="statWeekMinutes">0</span>
+          <span class="stat-label">本周专注 (分钟)</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-value" id="statTotalPomodoros">0</span>
+          <span class="stat-label">总计番茄数</span>
+        </div>
+      </div>
+      <div class="chart-container">
+        <h3 class="chart-title">近 7 天专注时长</h3>
+        <div class="chart" id="chartWeekly">
+          <div class="empty-state">
+            <p>开始你的第一个番茄钟吧</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========== 设置页面 ========== -->
+    <div class="page" id="page-settings">
+      <div class="settings-group">
+        <h3>计时设置</h3>
+        <div class="setting-row">
+          <label>专注时长 (分钟)</label>
+          <div class="slider-row">
+            <input type="range" id="focusDuration" min="1" max="60" value="25" step="1">
+            <span class="slider-value" id="focusDurationVal">25</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label>短休息时长 (分钟)</label>
+          <div class="slider-row">
+            <input type="range" id="shortBreakDuration" min="1" max="30" value="5" step="1">
+            <span class="slider-value" id="shortBreakDurationVal">5</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label>长休息时长 (分钟)</label>
+          <div class="slider-row">
+            <input type="range" id="longBreakDuration" min="5" max="60" value="20" step="1">
+            <span class="slider-value" id="longBreakDurationVal">20</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label>长休息间隔 (番茄数)</label>
+          <div class="slider-row">
+            <input type="range" id="longBreakInterval" min="1" max="10" value="4" step="1">
+            <span class="slider-value" id="longBreakIntervalVal">4</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <h3>自动切换</h3>
+        <div class="setting-row toggle-row">
+          <label>自动开始休息</label>
+          <label class="toggle">
+            <input type="checkbox" id="autoStartBreaks" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row toggle-row">
+          <label>自动开始专注</label>
+          <label class="toggle">
+            <input type="checkbox" id="autoStartFocus">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <h3>白噪音</h3>
+        <div class="setting-row toggle-row">
+          <label>启用白噪音</label>
+          <label class="toggle">
+            <input type="checkbox" id="soundEnabled">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <label>声音类型</label>
+          <select id="soundType">
+            <option value="rain">雨声</option>
+            <option value="cafe">咖啡厅</option>
+            <option value="whitenoise">白噪音</option>
+            <option value="pinknoise">粉红噪音</option>
+            <option value="ocean">海浪</option>
+            <option value="fire">篝火</option>
+            <option value="forest">森林</option>
+            <option value="brownnoise">棕色噪音</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label>音量</label>
+          <div class="slider-row">
+            <input type="range" id="soundVolume" min="0" max="100" value="50" step="5">
+            <span class="slider-value" id="soundVolumeVal">50</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-actions">
+        <button class="btn btn-danger btn-sm" id="btnResetData">清除统计数据</button>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
