@@ -7,7 +7,8 @@
 let timerState = {
   phase: 'idle', startTime: null, duration: 1500,
   pausedAt: null, remainingAtPause: null,
-  pomodoroCount: 0, currentTaskId: null
+  pomodoroCount: 0, currentTaskId: null,
+  pendingBreak: null  // 'short' | 'long' | null — 专注完成后等待手动开始休息
 };
 
 let settings = {
@@ -99,20 +100,33 @@ function getRemainingSeconds() {
   return Math.max(0, timerState.duration - elapsed);
 }
 
-// 开始专注
+// 开始专注 或 手动开始休息
 function startFocus() {
   if (timerState.phase !== 'idle') return;
 
-  const selectedTaskId = document.getElementById('taskSelect').value;
-  timerState.phase = 'focus';
-  timerState.duration = settings.focusDuration * 60;
+  if (timerState.pendingBreak) {
+    // 手动开始休息
+    if (timerState.pendingBreak === 'long') {
+      timerState.phase = 'longBreak';
+      timerState.duration = settings.longBreakDuration * 60;
+    } else {
+      timerState.phase = 'shortBreak';
+      timerState.duration = settings.shortBreakDuration * 60;
+    }
+    timerState.pendingBreak = null;
+  } else {
+    // 正常开始专注
+    const selectedTaskId = document.getElementById('taskSelect').value;
+    timerState.phase = 'focus';
+    timerState.duration = settings.focusDuration * 60;
+    timerState.currentTaskId = selectedTaskId || null;
+  }
   timerState.startTime = Date.now();
   timerState.pausedAt = null;
   timerState.remainingAtPause = null;
-  timerState.currentTaskId = selectedTaskId || null;
 
   saveState({ timerState: true });
-  chrome.runtime.sendMessage({ action: 'startTimer', phase: 'focus', durationSeconds: timerState.duration });
+  chrome.runtime.sendMessage({ action: 'startTimer', phase: timerState.phase, durationSeconds: timerState.duration });
 
   updateTimerUI();
   if (settings.soundEnabled) startSound();
@@ -149,6 +163,7 @@ function resetTimer() {
   timerState.pausedAt = null;
   timerState.remainingAtPause = null;
   timerState.currentTaskId = null;
+  timerState.pendingBreak = null;
 
   saveState({ timerState: true });
   chrome.runtime.sendMessage({ action: 'stopTimer' });
@@ -162,18 +177,28 @@ function skipPhase() {
 }
 
 // 阶段结束，切换到下一阶段
-function handlePhaseEnd() {
+async function handlePhaseEnd() {
   const now = Date.now();
+  const prevPhase = timerState.phase;
 
-  if (timerState.phase === 'focus') {
+  // 先取消 background 闹钟，防止重复处理
+  await chrome.runtime.sendMessage({ action: 'cancelAlarm' });
+
+  // 播放提示音（无论哪端处理，弹窗端都要发声）
+  playPhaseEndSound(prevPhase);
+
+  // 如果 await 期间 background 已抢先处理并更新了 phase，则跳过重复通知与状态切换
+  if (timerState.phase !== prevPhase) {
+    updateTimerUI();
+    return;
+  }
+
+  // 弹出 Chrome 通知
+  showPhaseNotification(prevPhase);
+
+  if (prevPhase === 'focus') {
+    // 专注结束 → 进入休息
     timerState.pomodoroCount++;
-    if (timerState.pomodoroCount % settings.longBreakInterval === 0) {
-      timerState.phase = 'longBreak';
-      timerState.duration = settings.longBreakDuration * 60;
-    } else {
-      timerState.phase = 'shortBreak';
-      timerState.duration = settings.shortBreakDuration * 60;
-    }
     // 更新任务番茄数
     if (timerState.currentTaskId) {
       const task = tasks.find(t => t.id === timerState.currentTaskId);
@@ -185,10 +210,34 @@ function handlePhaseEnd() {
     // 记录今日统计
     recordTodayStats(timerState.duration);
 
+    if (settings.autoStartBreaks) {
+      timerState.pendingBreak = null;
+      if (timerState.pomodoroCount % settings.longBreakInterval === 0) {
+        timerState.phase = 'longBreak';
+        timerState.duration = settings.longBreakDuration * 60;
+      } else {
+        timerState.phase = 'shortBreak';
+        timerState.duration = settings.shortBreakDuration * 60;
+      }
+    } else {
+      timerState.phase = 'idle';
+      // 标记待开始的休息类型，并预填休息时长
+      if (timerState.pomodoroCount % settings.longBreakInterval === 0) {
+        timerState.pendingBreak = 'long';
+        timerState.duration = settings.longBreakDuration * 60;
+      } else {
+        timerState.pendingBreak = 'short';
+        timerState.duration = settings.shortBreakDuration * 60;
+      }
+    }
+
   } else {
-    timerState.phase = 'focus';
-    timerState.duration = settings.focusDuration * 60;
-    if (!settings.autoStartFocus) {
+    // 休息结束 → 进入专注
+    timerState.pendingBreak = null;
+    if (settings.autoStartFocus) {
+      timerState.phase = 'focus';
+      timerState.duration = settings.focusDuration * 60;
+    } else {
       timerState.phase = 'idle';
       timerState.duration = settings.focusDuration * 60;
     }
@@ -198,7 +247,7 @@ function handlePhaseEnd() {
   timerState.pausedAt = null;
   timerState.remainingAtPause = null;
 
-  saveState({ timerState: true, tasks: true, stats: true });
+  await saveState({ timerState: true, tasks: true, stats: true });
   if (timerState.phase !== 'idle') {
     chrome.runtime.sendMessage({ action: 'startTimer', phase: timerState.phase, durationSeconds: timerState.duration });
   } else {
@@ -246,7 +295,11 @@ function updateTimerUI() {
   const isPaused = timerState.phase !== 'idle' && !!timerState.pausedAt;
 
   // 按钮状态
-  document.getElementById('btnStart').style.display = timerState.phase === 'idle' ? '' : 'none';
+  const btnStart = document.getElementById('btnStart');
+  btnStart.style.display = timerState.phase === 'idle' ? '' : 'none';
+  btnStart.textContent = timerState.pendingBreak ? '开始休息' : '开始专注';
+  btnStart.className = timerState.pendingBreak
+    ? 'btn btn-break btn-lg' : 'btn btn-primary btn-lg';
   document.getElementById('btnPause').style.display = timerState.phase !== 'idle' ? '' : 'none';
   document.getElementById('btnSkip').style.display = timerState.phase !== 'idle' ? '' : 'none';
 
@@ -266,7 +319,11 @@ function updateTimerUI() {
     'shortBreak': '休息一下',
     'longBreak': '长休息'
   };
-  phaseLabel.textContent = phaseLabels[timerState.phase] || '准备开始';
+  if (timerState.phase === 'idle' && timerState.pendingBreak) {
+    phaseLabel.textContent = '专注完成，休息一下吧';
+  } else {
+    phaseLabel.textContent = phaseLabels[timerState.phase] || '准备开始';
+  }
   phaseLabel.className = '';
   if (timerState.phase === 'focus') phaseLabel.className = 'focus';
   if (timerState.phase === 'shortBreak') phaseLabel.className = 'break';
@@ -290,6 +347,7 @@ function updateTimerUI() {
 }
 
 let ringReady = false;
+let transitionInProgress = false;
 
 function updateTimerDisplay() {
   const remaining = getRemainingSeconds();
@@ -315,9 +373,10 @@ function updateTimerDisplay() {
     });
   }
 
-  // 检查阶段是否结束
-  if (remaining <= 0 && timerState.phase !== 'idle' && !timerState.pausedAt) {
-    handlePhaseEnd();
+  // 检查阶段是否结束（加锁防止 200ms 间隔重复触发）
+  if (remaining <= 0 && timerState.phase !== 'idle' && !timerState.pausedAt && !transitionInProgress) {
+    transitionInProgress = true;
+    handlePhaseEnd().finally(() => { transitionInProgress = false; });
   }
 }
 
@@ -338,6 +397,13 @@ function renderPomodoroDots() {
 
 function updateTaskDisplay() {
   const el = document.getElementById('timerTask');
+  // 休息阶段或待休息时隐藏任务提示
+  if (timerState.phase === 'shortBreak' || timerState.phase === 'longBreak' || timerState.pendingBreak) {
+    el.textContent = '';
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = '';
   if (timerState.currentTaskId) {
     const task = tasks.find(t => t.id === timerState.currentTaskId);
     el.textContent = task ? `📌 ${task.title}` : '选择任务开始专注';
@@ -614,6 +680,60 @@ function stopSound() {
   }
   document.getElementById('btnSound').classList.remove('active');
   isSoundPlaying = false;
+}
+
+// 阶段结束提示音 — 三声清脆的钟声
+function playPhaseEndSound(prevPhase) {
+  initAudio().then(() => {
+    const now = audioCtx.currentTime;
+    const notes = prevPhase === 'focus'
+      ? [523.25, 659.25, 783.99]  // C5-E5-G5 完成专注，上升音
+      : [783.99, 659.25, 523.25]; // G5-E5-C5 休息结束，下降音
+
+    notes.forEach((freq, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+
+      const t = now + i * 0.18;
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.3, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + 0.5);
+    });
+  });
+}
+
+// 阶段结束通知
+function showPhaseNotification(prevPhase) {
+  let title, message;
+  if (prevPhase === 'focus') {
+    const count = timerState.pomodoroCount + 1;
+    if (count % settings.longBreakInterval === 0) {
+      title = '🍅 专注完成！长休息时间';
+      message = `已完成 ${count} 个番茄钟，享受 ${settings.longBreakDuration} 分钟长休息吧`;
+    } else {
+      title = '🍅 专注完成！休息一下';
+      message = `已完成 ${count} 个番茄钟，休息 ${settings.shortBreakDuration} 分钟`;
+    }
+  } else {
+    title = '⏰ 休息结束！开始专注';
+    message = `准备开始 ${settings.focusDuration} 分钟的专注时间`;
+  }
+
+  chrome.notifications.create('phase-change-' + Date.now(), {
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title: title,
+    message: message,
+    priority: 2,
+    requireInteraction: true
+  });
 }
 
 function createSoundNodes() {
@@ -952,7 +1072,8 @@ function setupSettings() {
 
   // 清除数据
   document.getElementById('btnResetData').addEventListener('click', async () => {
-    if (confirm('确定要清除所有统计数据吗？此操作不可撤销。')) {
+    const confirmed = await showConfirm('确定要清除所有统计数据吗？此操作不可撤销。');
+    if (confirmed) {
       stats = {};
       await saveState({ stats: true });
       renderStats();
@@ -960,12 +1081,58 @@ function setupSettings() {
   });
 }
 
+// ==================== 自定义确认弹窗 ====================
+function showConfirm(message) {
+  return new Promise(resolve => {
+    const overlay = document.getElementById('confirmModal');
+    const messageEl = document.getElementById('confirmModalMessage');
+    const confirmBtn = document.getElementById('confirmModalConfirm');
+    const cancelBtn = document.getElementById('confirmModalCancel');
+
+    messageEl.textContent = message;
+    overlay.style.display = '';
+
+    const close = (value) => {
+      overlay.style.display = 'none';
+      confirmBtn.removeEventListener('click', onConfirm);
+      cancelBtn.removeEventListener('click', onCancel);
+      resolve(value);
+    };
+
+    const onConfirm = () => close(true);
+    const onCancel = () => close(false);
+
+    confirmBtn.addEventListener('click', onConfirm);
+    cancelBtn.addEventListener('click', onCancel);
+
+    // 点击遮罩关闭
+    overlay.onclick = (e) => {
+      if (e.target === overlay) close(false);
+    };
+
+    // ESC 取消
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        close(false);
+        document.removeEventListener('keydown', onKey);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+  });
+}
+
 function onSettingChanged() {
   saveState({ settings: true });
 
-  // 如果计时器空闲，更新持续时间显示
+  // 如果计时器空闲，根据待休息或待专注状态更新显示时长
   if (timerState.phase === 'idle') {
-    timerState.duration = settings.focusDuration * 60;
+    if (timerState.pendingBreak) {
+      timerState.duration = timerState.pendingBreak === 'long'
+        ? settings.longBreakDuration * 60
+        : settings.shortBreakDuration * 60;
+    } else {
+      timerState.duration = settings.focusDuration * 60;
+    }
     updateTimerDisplay();
   }
   updateTimerUI();

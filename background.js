@@ -27,7 +27,8 @@ const DEFAULT_TIMER_STATE = {
   pausedAt: null,          // 暂停时间戳
   remainingAtPause: null,  // 暂停时剩余秒数
   pomodoroCount: 0,        // 已完成番茄钟数
-  currentTaskId: null
+  currentTaskId: null,
+  pendingBreak: null       // 'short' | 'long' | null
 };
 
 // 安装/更新时初始化
@@ -45,7 +46,11 @@ chrome.runtime.onInstalled.addListener(async () => {
 // 闹钟触发 - 阶段结束
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_NAME) {
-    await handlePhaseEnd();
+    // 通过 timerAlarmTime 判断是否为过期闹钟，避免 popup 已处理过时 background 重复触发
+    const { timerAlarmTime } = await chrome.storage.local.get('timerAlarmTime');
+    if (timerAlarmTime && Math.abs(alarm.scheduledTime - timerAlarmTime) <= 2000) {
+      await handlePhaseEnd();
+    }
   } else if (alarm.name === TICK_ALARM) {
     // 每分钟 tick，用于更新徽章
     await updateBadge();
@@ -65,17 +70,6 @@ async function handlePhaseEnd() {
   if (ts.phase === 'focus') {
     // 专注结束 -> 休息
     newPomodoroCount = ts.pomodoroCount + 1;
-    if (newPomodoroCount % st.longBreakInterval === 0) {
-      nextPhase = 'longBreak';
-      nextDuration = st.longBreakDuration * 60;
-      title = '🍅 专注完成！长休息时间';
-      message = `已完成 ${newPomodoroCount} 个番茄钟，享受 ${st.longBreakDuration} 分钟长休息吧`;
-    } else {
-      nextPhase = 'shortBreak';
-      nextDuration = st.shortBreakDuration * 60;
-      title = '🍅 专注完成！休息一下';
-      message = `已完成 ${newPomodoroCount} 个番茄钟，休息 ${st.shortBreakDuration} 分钟`;
-    }
 
     // 更新任务番茄钟计数
     if (ts.currentTaskId) {
@@ -85,18 +79,89 @@ async function handlePhaseEnd() {
     // 记录统计数据
     await recordFocusSession(ts.duration, now - ts.startTime);
 
+    if (st.autoStartBreaks) {
+      if (newPomodoroCount % st.longBreakInterval === 0) {
+        nextPhase = 'longBreak';
+        nextDuration = st.longBreakDuration * 60;
+        title = '🍅 专注完成！长休息时间';
+        message = `已完成 ${newPomodoroCount} 个番茄钟，享受 ${st.longBreakDuration} 分钟长休息吧`;
+      } else {
+        nextPhase = 'shortBreak';
+        nextDuration = st.shortBreakDuration * 60;
+        title = '🍅 专注完成！休息一下';
+        message = `已完成 ${newPomodoroCount} 个番茄钟，休息 ${st.shortBreakDuration} 分钟`;
+      }
+    } else {
+      const pendingBreak = (newPomodoroCount % st.longBreakInterval === 0) ? 'long' : 'short';
+      const pendingDuration = pendingBreak === 'long'
+        ? st.longBreakDuration * 60
+        : st.shortBreakDuration * 60;
+      await chrome.storage.local.set({
+        timerState: {
+          phase: 'idle',
+          startTime: 0,
+          duration: pendingDuration,
+          pausedAt: 0,
+          remainingAtPause: 0,
+          pomodoroCount: newPomodoroCount,
+          currentTaskId: ts.currentTaskId,
+          pendingBreak: pendingBreak
+        }
+      });
+      title = '🍅 专注完成！';
+      message = `已完成 ${newPomodoroCount} 个番茄钟，准备休息一下吧`;
+      await chrome.notifications.create('phase-change-' + Date.now(), {
+        type: 'basic',
+        iconUrl: 'icons/icon128.png',
+        title: title,
+        message: message,
+        priority: 2,
+        requireInteraction: true
+      });
+      await chrome.storage.local.remove('timerAlarmTime');
+      return;
+    }
+
   } else if (ts.phase === 'shortBreak' || ts.phase === 'longBreak') {
     // 休息结束 -> 专注
-    nextPhase = 'focus';
-    nextDuration = st.focusDuration * 60;
-    title = '⏰ 休息结束！开始专注';
-    message = `准备开始 ${st.focusDuration} 分钟的专注时间`;
+    if (st.autoStartFocus) {
+      nextPhase = 'focus';
+      nextDuration = st.focusDuration * 60;
+      title = '⏰ 休息结束！开始专注';
+      message = `准备开始 ${st.focusDuration} 分钟的专注时间`;
+    } else {
+      // 不自动开始专注 → 更新状态为 idle，不发通知，不设闹钟
+      await chrome.storage.local.set({
+        timerState: {
+          phase: 'idle',
+          startTime: 0,
+          duration: st.focusDuration * 60,
+          pausedAt: 0,
+          remainingAtPause: 0,
+          pomodoroCount: newPomodoroCount,
+          currentTaskId: ts.currentTaskId,
+          pendingBreak: null
+        }
+      });
+      title = '⏰ 休息结束';
+      message = '休息时间到了，准备开始下一轮专注吧';
+      await chrome.notifications.create('phase-change-' + Date.now(), {
+        type: 'basic',
+        iconUrl: 'icons/icon128.png',
+        title: title,
+        message: message,
+        priority: 2,
+        requireInteraction: true
+      });
+      await chrome.storage.local.remove('timerAlarmTime');
+      return;
+    }
 
   } else {
     return; // idle 状态，不处理
   }
 
-  // 更新计时器状态
+  // 更新计时器状态（自动切换时）
   const newState = {
     phase: nextPhase,
     startTime: now,
@@ -110,18 +175,16 @@ async function handlePhaseEnd() {
   await chrome.storage.local.set({ timerState: newState });
 
   // 设置下一阶段闹钟
-  await chrome.alarms.create(ALARM_NAME, { when: now + nextDuration * 1000 });
-
-  // 每分钟 tick
-  await chrome.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
+  await startTimerAlarm(nextPhase, nextDuration);
 
   // 发送通知
-  chrome.notifications.create('phase-change', {
+  chrome.notifications.create('phase-change-' + now, {
     type: 'basic',
     iconUrl: 'icons/icon128.png',
     title: title,
     message: message,
-    priority: 1
+    priority: 2,
+    requireInteraction: true
   });
 
   // 更新徽章
@@ -211,6 +274,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   } else if (request.action === 'stopTimer') {
     stopTimerAlarm().then(() => sendResponse({ ok: true }));
     return true;
+  } else if (request.action === 'cancelAlarm') {
+    // popup 要自己处理阶段切换，取消闹钟避免重复
+    Promise.all([
+      chrome.alarms.clear(ALARM_NAME),
+      chrome.storage.local.remove('timerAlarmTime')
+    ]).then(() => sendResponse({ ok: true }));
+    return true;
   } else if (request.action === 'getState') {
     getFullState().then(state => sendResponse(state));
     return true;
@@ -219,14 +289,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 async function startTimerAlarm(phase, durationSeconds) {
   const now = Date.now();
-  await chrome.alarms.create(ALARM_NAME, { when: now + durationSeconds * 1000 });
+  const alarmTime = now + durationSeconds * 1000;
+  await chrome.alarms.create(ALARM_NAME, { when: alarmTime });
   await chrome.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
+  await chrome.storage.local.set({ timerAlarmTime: alarmTime });
   updateBadgeDirect(phase, durationSeconds);
 }
 
 async function stopTimerAlarm() {
   await chrome.alarms.clear(ALARM_NAME);
   await chrome.alarms.clear(TICK_ALARM);
+  await chrome.storage.local.remove('timerAlarmTime');
   chrome.action.setBadgeText({ text: '' });
 }
 

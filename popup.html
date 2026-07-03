@@ -141,6 +141,9 @@
           </div>
         </div>
       </div>
+      <div class="stats-actions">
+        <button class="btn btn-danger btn-sm" id="btnResetData">清除统计数据</button>
+      </div>
     </div>
 
     <!-- ========== 设置页面 ========== -->
@@ -225,12 +228,19 @@
           </div>
         </div>
       </div>
-
-      <div class="settings-actions">
-        <button class="btn btn-danger btn-sm" id="btnResetData">清除统计数据</button>
-      </div>
     </div>
 
+  </div>
+
+  <!-- 自定义确认弹窗 -->
+  <div class="modal-overlay" id="confirmModal" style="display: none;">
+    <div class="modal-box">
+      <p class="modal-message" id="confirmModalMessage">确定要执行此操作吗？</p>
+      <div class="modal-actions">
+        <button class="btn btn-secondary btn-sm" id="confirmModalCancel">取消</button>
+        <button class="btn btn-danger btn-sm" id="confirmModalConfirm">确定</button>
+      </div>
+    </div>
   </div>
 
   <script src="popup.js"></script>
