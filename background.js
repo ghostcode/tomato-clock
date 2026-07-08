@@ -79,17 +79,22 @@ async function handlePhaseEnd() {
     // 记录统计数据
     await recordFocusSession(ts.duration, now - ts.startTime);
 
+    // 获取今日已完成番茄数（已包含本次）
+    const { stats } = await chrome.storage.local.get('stats');
+    const todayData = stats && stats[getDateKey(new Date())] || { pomodoroCount: 0 };
+    const todayPomodoroCount = todayData.pomodoroCount || newPomodoroCount;
+
     if (st.autoStartBreaks) {
       if (newPomodoroCount % st.longBreakInterval === 0) {
         nextPhase = 'longBreak';
         nextDuration = st.longBreakDuration * 60;
         title = '🍅 专注完成！长休息时间';
-        message = `已完成 ${newPomodoroCount} 个番茄钟，享受 ${st.longBreakDuration} 分钟长休息吧`;
+        message = `今日已完成 ${todayPomodoroCount} 个番茄钟，享受 ${st.longBreakDuration} 分钟长休息吧`;
       } else {
         nextPhase = 'shortBreak';
         nextDuration = st.shortBreakDuration * 60;
         title = '🍅 专注完成！休息一下';
-        message = `已完成 ${newPomodoroCount} 个番茄钟，休息 ${st.shortBreakDuration} 分钟`;
+        message = `今日已完成 ${todayPomodoroCount} 个番茄钟，休息 ${st.shortBreakDuration} 分钟`;
       }
     } else {
       const pendingBreak = (newPomodoroCount % st.longBreakInterval === 0) ? 'long' : 'short';
@@ -109,7 +114,7 @@ async function handlePhaseEnd() {
         }
       });
       title = '🍅 专注完成！';
-      message = `已完成 ${newPomodoroCount} 个番茄钟，准备休息一下吧`;
+      message = `今日已完成 ${todayPomodoroCount} 个番茄钟，准备休息一下吧`;
       await chrome.notifications.create('phase-change-' + Date.now(), {
         type: 'basic',
         iconUrl: 'icons/icon128.png',

@@ -713,13 +713,15 @@ function playPhaseEndSound(prevPhase) {
 function showPhaseNotification(prevPhase) {
   let title, message;
   if (prevPhase === 'focus') {
-    const count = timerState.pomodoroCount + 1;
+    const today = getDateKey();
+    const todayCount = (stats[today] && stats[today].pomodoroCount) || 0;
+    const count = todayCount + 1;
     if (count % settings.longBreakInterval === 0) {
       title = '🍅 专注完成！长休息时间';
-      message = `已完成 ${count} 个番茄钟，享受 ${settings.longBreakDuration} 分钟长休息吧`;
+      message = `今日已完成 ${count} 个番茄钟，享受 ${settings.longBreakDuration} 分钟长休息吧`;
     } else {
       title = '🍅 专注完成！休息一下';
-      message = `已完成 ${count} 个番茄钟，休息 ${settings.shortBreakDuration} 分钟`;
+      message = `今日已完成 ${count} 个番茄钟，休息 ${settings.shortBreakDuration} 分钟`;
     }
   } else {
     title = '⏰ 休息结束！开始专注';
