@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "番茄时钟 - Pomodoro Timer",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "高效番茄钟计时器：专注/休息自动交替，任务管理，白噪音，数据统计",
   "permissions": [
     "alarms",
