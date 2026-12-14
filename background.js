@@ -15,7 +15,8 @@ const DEFAULT_SETTINGS = {
   autoStartBreaks: true,   // 自动开始休息
   autoStartFocus: false,   // 自动开始专注
   soundEnabled: false,
-  soundType: 'rain',
+  soundCategory: 'rain',
+  soundTrack: 'light-rain',
   soundVolume: 0.5
 };
 

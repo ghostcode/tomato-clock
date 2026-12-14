@@ -14,7 +14,7 @@ let timerState = {
 let settings = {
   focusDuration: 25, shortBreakDuration: 5, longBreakDuration: 20,
   longBreakInterval: 4, autoStartBreaks: true, autoStartFocus: false,
-  soundEnabled: false, soundType: 'rain', soundVolume: 0.5
+  soundEnabled: false, soundCategory: 'rain', soundTrack: 'light-rain', soundVolume: 0.5
 };
 
 let tasks = [];
@@ -22,10 +22,9 @@ let stats = {};
 let timerInterval = null;
 let currentTab = 'timer';
 
-// 声音引擎
+// 声音引擎：audioCtx 仅用于阶段提示音，白噪音用 HTML5 Audio 播放真实文件
 let audioCtx = null;
-let soundNodes = null;
-let soundGain = null;
+let audioEl = null;
 let isSoundPlaying = false;
 
 // ==================== 初始化 ====================
@@ -640,8 +639,13 @@ function getDayLabel(date, isToday) {
   return `周${days[date.getDay()]}`;
 }
 
-// ==================== 声音引擎 (Web Audio API) ====================
+// ==================== 声音引擎（真实音频文件） ====================
 function setupSound() {
+  // 创建循环播放的 Audio 元素
+  audioEl = new Audio();
+  audioEl.loop = true;
+  audioEl.volume = settings.soundVolume;
+
   document.getElementById('btnSound').addEventListener('click', () => {
     if (isSoundPlaying) {
       stopSound();
@@ -660,26 +664,48 @@ async function initAudio() {
   }
 }
 
+// 当前选中音频的扩展内路径
+function getSoundSrc() {
+  return chrome.runtime.getURL(`audios/${settings.soundCategory}/${settings.soundTrack}.ogg`);
+}
+
 function startSound() {
   if (!settings.soundEnabled || isSoundPlaying) return;
-  initAudio().then(() => {
-    createSoundNodes();
-    document.getElementById('btnSound').classList.add('active');
-    isSoundPlaying = true;
-  });
+  if (!audioEl) return;
+  audioEl.src = getSoundSrc();
+  audioEl.volume = settings.soundVolume;
+  const p = audioEl.play();
+  if (p && p.catch) p.catch(() => {});
+  document.getElementById('btnSound').classList.add('active');
+  isSoundPlaying = true;
 }
 
 function stopSound() {
-  if (soundNodes) {
-    try { soundNodes.disconnect(); } catch(e) {}
-    soundNodes = null;
-  }
-  if (soundGain) {
-    try { soundGain.disconnect(); } catch(e) {}
-    soundGain = null;
+  if (audioEl) {
+    audioEl.pause();
+    audioEl.currentTime = 0;
   }
   document.getElementById('btnSound').classList.remove('active');
   isSoundPlaying = false;
+}
+
+// 切换/试听声音：重新加载当前选中的音频并播放
+function playSelectedSound() {
+  if (!audioEl) return;
+  audioEl.src = getSoundSrc();
+  audioEl.volume = settings.soundVolume;
+  const p = audioEl.play();
+  if (p && p.catch) p.catch(() => {});
+  document.getElementById('btnSound').classList.add('active');
+  isSoundPlaying = true;
+}
+
+// 当前声音的中文名称（用于计时页展示）
+function getSoundLabel() {
+  const cat = SOUND_CATEGORIES.find(c => c.id === settings.soundCategory);
+  if (!cat) return '';
+  const track = cat.sounds.find(s => s.id === settings.soundTrack);
+  return track ? track.name : cat.label;
 }
 
 // 阶段结束提示音 — 三声清脆的钟声
@@ -738,305 +764,6 @@ function showPhaseNotification(prevPhase) {
   });
 }
 
-function createSoundNodes() {
-  if (!audioCtx) return;
-
-  stopSound();
-
-  soundGain = audioCtx.createGain();
-  soundGain.gain.value = settings.soundVolume * 0.5;
-  soundGain.connect(audioCtx.destination);
-
-  const type = settings.soundType;
-  switch (type) {
-    case 'rain': soundNodes = createRainSound(); break;
-    case 'cafe': soundNodes = createCafeSound(); break;
-    case 'whitenoise': soundNodes = createWhiteNoise(); break;
-    case 'pinknoise': soundNodes = createPinkNoise(); break;
-    case 'ocean': soundNodes = createOceanSound(); break;
-    case 'fire': soundNodes = createFireSound(); break;
-    case 'forest': soundNodes = createForestSound(); break;
-    case 'brownnoise': soundNodes = createBrownNoise(); break;
-    default: soundNodes = createRainSound();
-  }
-
-  if (soundNodes) {
-    soundNodes.connect(soundGain);
-  }
-}
-
-// --- 白噪音生成器 ---
-function createNoiseBuffer(duration = 2, filterFn = null) {
-  const sampleRate = audioCtx.sampleRate;
-  const length = sampleRate * duration;
-  const buffer = audioCtx.createBuffer(1, length, sampleRate);
-  const data = buffer.getChannelData(0);
-
-  // 用两个随机源做平滑
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-  for (let i = 0; i < length; i++) {
-    const white = Math.random() * 2 - 1;
-    if (filterFn) {
-      data[i] = filterFn(white, i / sampleRate);
-    } else {
-      data[i] = white * 0.15;
-    }
-  }
-  return buffer;
-}
-
-function createNoiseSource(type) {
-  const bufferSize = 2 * audioCtx.sampleRate;
-  const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-  const data = buffer.getChannelData(0);
-
-  // 白噪音基础
-  for (let i = 0; i < bufferSize; i++) {
-    data[i] = Math.random() * 2 - 1;
-  }
-
-  if (type === 'pink' || type === 'brown') {
-    // Paul Kellet's refined method for pink/brown noise
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    for (let i = 0; i < bufferSize; i++) {
-      const white = data[i];
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
-      b6 = white * 0.115926;
-      data[i] = pink;
-
-      if (type === 'brown') {
-        // 进一步低通滤波
-        data[i] = (data[i] + (i > 0 ? data[i-1] : 0)) * 0.5;
-      }
-    }
-  }
-
-  const source = audioCtx.createBufferSource();
-  source.buffer = buffer;
-  source.loop = true;
-  return source;
-}
-
-function createWhiteNoise() {
-  const source = createNoiseSource('white');
-  const gain = audioCtx.createGain();
-  gain.gain.value = 0.12;
-  source.connect(gain);
-  source.start();
-  return gain;
-}
-
-function createPinkNoise() {
-  const source = createNoiseSource('pink');
-  const gain = audioCtx.createGain();
-  gain.gain.value = 0.15;
-  source.connect(gain);
-  source.start();
-  return gain;
-}
-
-function createBrownNoise() {
-  const source = createNoiseSource('brown');
-  const gain = audioCtx.createGain();
-  gain.gain.value = 0.18;
-  source.connect(gain);
-  source.start();
-  return gain;
-}
-
-function createRainSound() {
-  // 底层：粉红噪音模拟持续的雨声
-  const pinkSource = createNoiseSource('pink');
-  const pinkGain = audioCtx.createGain();
-  pinkGain.gain.value = 0.12;
-
-  // 高频层：白噪音通过带通滤波器模拟雨滴
-  const whiteSource = createNoiseSource('white');
-  const bpFilter = audioCtx.createBiquadFilter();
-  bpFilter.type = 'bandpass';
-  bpFilter.frequency.value = 3000;
-  bpFilter.Q.value = 0.5;
-  const whiteGain = audioCtx.createGain();
-  whiteGain.gain.value = 0.06;
-
-  // 低频调制模拟雨的强弱变化
-  const lfo = audioCtx.createOscillator();
-  lfo.type = 'sine';
-  lfo.frequency.value = 0.15;
-  const lfoGain = audioCtx.createGain();
-  lfoGain.gain.value = 0.03;
-  lfo.connect(lfoGain);
-  lfoGain.connect(pinkGain.gain);
-  lfo.start();
-
-  pinkSource.connect(pinkGain);
-  whiteSource.connect(bpFilter);
-  bpFilter.connect(whiteGain);
-
-  const merger = audioCtx.createGain();
-  merger.gain.value = 1;
-  pinkGain.connect(merger);
-  whiteGain.connect(merger);
-
-  pinkSource.start();
-  whiteSource.start();
-
-  return merger;
-}
-
-function createCafeSound() {
-  // 低沉的背景噪音
-  const brownSource = createNoiseSource('brown');
-  const brownGain = audioCtx.createGain();
-  brownGain.gain.value = 0.08;
-
-  // 中频模拟人声
-  const pinkSource = createNoiseSource('pink');
-  const midFilter = audioCtx.createBiquadFilter();
-  midFilter.type = 'bandpass';
-  midFilter.frequency.value = 600;
-  midFilter.Q.value = 0.3;
-  const midGain = audioCtx.createGain();
-  midGain.gain.value = 0.04;
-
-  // 调制模拟人声起伏
-  const lfo = audioCtx.createOscillator();
-  lfo.type = 'sine';
-  lfo.frequency.value = 0.2;
-  const lfoGain = audioCtx.createGain();
-  lfoGain.gain.value = 3;
-  lfo.connect(lfoGain);
-  lfoGain.connect(midGain.gain);
-  lfo.start();
-
-  brownSource.connect(brownGain);
-  pinkSource.connect(midFilter);
-  midFilter.connect(midGain);
-
-  const merger = audioCtx.createGain();
-  brownGain.connect(merger);
-  midGain.connect(merger);
-
-  brownSource.start();
-  pinkSource.start();
-
-  return merger;
-}
-
-function createOceanSound() {
-  const brownSource = createNoiseSource('brown');
-  const gain = audioCtx.createGain();
-  gain.gain.value = 0.12;
-
-  // 低频振荡模拟海浪
-  const lfo = audioCtx.createOscillator();
-  lfo.type = 'sine';
-  lfo.frequency.value = 0.08;
-  const lfoGain = audioCtx.createGain();
-  lfoGain.gain.value = 0.08;
-  lfo.connect(lfoGain);
-  lfoGain.connect(gain.gain);
-  lfo.start();
-
-  brownSource.connect(gain);
-  brownSource.start();
-
-  return gain;
-}
-
-function createFireSound() {
-  // 棕色噪音 + 高频 crackle
-  const brownSource = createNoiseSource('brown');
-  const brownGain = audioCtx.createGain();
-  brownGain.gain.value = 0.06;
-
-  // 高频 crackle
-  const whiteSource = createNoiseSource('white');
-  const hpFilter = audioCtx.createBiquadFilter();
-  hpFilter.type = 'highpass';
-  hpFilter.frequency.value = 2000;
-  const crackleGain = audioCtx.createGain();
-  crackleGain.gain.value = 0.04;
-
-  // 随机 crackle 调制
-  const lfo = audioCtx.createOscillator();
-  lfo.type = 'sawtooth';
-  lfo.frequency.value = 3;
-  const lfoGain = audioCtx.createGain();
-  lfoGain.gain.value = 0.03;
-  lfo.connect(lfoGain);
-  lfoGain.connect(crackleGain.gain);
-  lfo.start();
-
-  brownSource.connect(brownGain);
-  whiteSource.connect(hpFilter);
-  hpFilter.connect(crackleGain);
-
-  const merger = audioCtx.createGain();
-  brownGain.connect(merger);
-  crackleGain.connect(merger);
-
-  brownSource.start();
-  whiteSource.start();
-
-  return merger;
-}
-
-function createForestSound() {
-  // 低频风噪
-  const pinkSource = createNoiseSource('pink');
-  const lpFilter = audioCtx.createBiquadFilter();
-  lpFilter.type = 'lowpass';
-  lpFilter.frequency.value = 800;
-  const windGain = audioCtx.createGain();
-  windGain.gain.value = 0.06;
-
-  // 鸟鸣模拟：高频振荡器
-  const birdOsc = audioCtx.createOscillator();
-  birdOsc.type = 'sine';
-  birdOsc.frequency.value = 2500;
-  const birdGain = audioCtx.createGain();
-  birdGain.gain.value = 0.01;
-
-  // 鸟鸣调制
-  const birdLfo = audioCtx.createOscillator();
-  birdLfo.type = 'square';
-  birdLfo.frequency.value = 0.5;
-  const birdLfoGain = audioCtx.createGain();
-  birdLfoGain.gain.value = 0.01;
-  birdLfo.connect(birdLfoGain);
-  birdLfoGain.connect(birdGain.gain);
-  birdLfo.start();
-
-  // 频率抖动
-  const freqLfo = audioCtx.createOscillator();
-  freqLfo.type = 'sine';
-  freqLfo.frequency.value = 6;
-  const freqLfoGain = audioCtx.createGain();
-  freqLfoGain.gain.value = 200;
-  freqLfo.connect(freqLfoGain);
-  freqLfoGain.connect(birdOsc.frequency);
-  freqLfo.start();
-
-  pinkSource.connect(lpFilter);
-  lpFilter.connect(windGain);
-  birdOsc.connect(birdGain);
-
-  const merger = audioCtx.createGain();
-  windGain.connect(merger);
-  birdGain.connect(merger);
-
-  pinkSource.start();
-  birdOsc.start();
-
-  return merger;
-}
 
 // ==================== 设置 ====================
 function setupSettings() {
@@ -1052,23 +779,33 @@ function setupSettings() {
   bindToggle('soundEnabled', v => {
     settings.soundEnabled = v;
     if (!v) stopSound();
+    else startSound(); // 开启白噪音时立即播放
     onSettingChanged();
   });
 
-  // 声音类型
-  document.getElementById('soundType').addEventListener('change', (e) => {
-    settings.soundType = e.target.value;
-    document.getElementById('soundLabel').textContent = e.target.options[e.target.selectedIndex].text;
-    if (isSoundPlaying) createSoundNodes(); // 实时切换
+  // 声音分类：切换分类时重建声音列表并选中第一个，立即试听
+  document.getElementById('soundCategory').addEventListener('change', (e) => {
+    settings.soundCategory = e.target.value;
+    const cat = SOUND_CATEGORIES.find(c => c.id === settings.soundCategory);
+    settings.soundTrack = cat && cat.sounds[0] ? cat.sounds[0].id : '';
+    populateTracks();
+    document.getElementById('soundLabel').textContent = getSoundLabel();
+    playSelectedSound(); // 切换后立即试听选中的声音
+    onSettingChanged();
+  });
+
+  // 具体声音：选中后立即试听
+  document.getElementById('soundTrack').addEventListener('change', (e) => {
+    settings.soundTrack = e.target.value;
+    document.getElementById('soundLabel').textContent = getSoundLabel();
+    playSelectedSound(); // 切换后立即试听选中的声音
     onSettingChanged();
   });
 
   // 音量
   bindSlider('soundVolume', v => {
     settings.soundVolume = v / 100;
-    if (soundGain) {
-      soundGain.gain.value = settings.soundVolume * 0.5;
-    }
+    if (audioEl) audioEl.volume = settings.soundVolume;
     onSettingChanged();
   });
 
@@ -1157,6 +894,43 @@ function bindToggle(id, callback) {
   });
 }
 
+// 兼容旧版 soundType：迁移到 soundCategory + soundTrack
+function migrateLegacySound() {
+  if (settings.soundType) {
+    const legacy = LEGACY_SOUND_MAP[settings.soundType];
+    if (legacy) {
+      settings.soundCategory = legacy[0];
+      settings.soundTrack = legacy[1];
+    }
+    delete settings.soundType;
+    saveState({ settings: true });
+  }
+  // 校验当前分类/声音合法性，非法则回退到默认
+  const cat = SOUND_CATEGORIES.find(c => c.id === settings.soundCategory);
+  if (!cat) {
+    settings.soundCategory = SOUND_CATEGORIES[0].id;
+  }
+  const validCat = SOUND_CATEGORIES.find(c => c.id === settings.soundCategory);
+  if (!validCat.sounds.some(s => s.id === settings.soundTrack)) {
+    settings.soundTrack = validCat.sounds[0].id;
+  }
+}
+
+// 填充「具体声音」下拉（根据当前分类）
+function populateTracks() {
+  const sel = document.getElementById('soundTrack');
+  const cat = SOUND_CATEGORIES.find(c => c.id === settings.soundCategory);
+  sel.innerHTML = '';
+  if (!cat) return;
+  cat.sounds.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = s.name;
+    sel.appendChild(opt);
+  });
+  sel.value = settings.soundTrack;
+}
+
 function renderSettings() {
   document.getElementById('focusDuration').value = settings.focusDuration;
   document.getElementById('focusDurationVal').textContent = settings.focusDuration;
@@ -1170,15 +944,23 @@ function renderSettings() {
   document.getElementById('autoStartBreaks').checked = settings.autoStartBreaks;
   document.getElementById('autoStartFocus').checked = settings.autoStartFocus;
 
+  // 声音设置
+  migrateLegacySound();
+  const catSel = document.getElementById('soundCategory');
+  catSel.innerHTML = '';
+  SOUND_CATEGORIES.forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = `${c.label} (${c.sounds.length})`;
+    catSel.appendChild(opt);
+  });
+  catSel.value = settings.soundCategory;
+  populateTracks();
+
   document.getElementById('soundEnabled').checked = settings.soundEnabled;
-  document.getElementById('soundType').value = settings.soundType;
   document.getElementById('soundVolume').value = settings.soundVolume * 100;
   document.getElementById('soundVolumeVal').textContent = Math.round(settings.soundVolume * 100);
-
-  // 更新声音标签
-  const soundTypeEl = document.getElementById('soundType');
-  document.getElementById('soundLabel').textContent =
-    soundTypeEl.options[soundTypeEl.selectedIndex].text;
+  document.getElementById('soundLabel').textContent = getSoundLabel();
 }
 
 // ==================== 监听 storage 变化 ====================
@@ -1204,7 +986,8 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 
   if (needUpdate) {
-    if (timerState.phase === 'idle') stopSound();
+    // 仅在计时器状态真正变为 idle 时停止声音；设置变化（如切换声音试听）不应打断播放
+    if (changes.timerState && timerState.phase === 'idle') stopSound();
     updateTimerUI();
     updateTaskSelect();
     if (currentTab === 'stats') renderStats();

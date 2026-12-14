@@ -208,17 +208,12 @@
           </label>
         </div>
         <div class="setting-row">
-          <label>声音类型</label>
-          <select id="soundType">
-            <option value="rain">雨声</option>
-            <option value="cafe">咖啡厅</option>
-            <option value="whitenoise">白噪音</option>
-            <option value="pinknoise">粉红噪音</option>
-            <option value="ocean">海浪</option>
-            <option value="fire">篝火</option>
-            <option value="forest">森林</option>
-            <option value="brownnoise">棕色噪音</option>
-          </select>
+          <label>声音分类</label>
+          <select id="soundCategory"></select>
+        </div>
+        <div class="setting-row">
+          <label>具体声音</label>
+          <select id="soundTrack"></select>
         </div>
         <div class="setting-row">
           <label>音量</label>
@@ -243,6 +238,7 @@
     </div>
   </div>
 
+  <script src="sounds.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
