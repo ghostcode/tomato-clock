@@ -290,6 +290,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   } else if (request.action === 'getState') {
     getFullState().then(state => sendResponse(state));
     return true;
+  } else if (request.action === 'soundControl') {
+    controlSound(request).then(() => sendResponse({ ok: true }));
+    return true;
   }
 });
 
@@ -320,3 +323,96 @@ async function getFullState() {
     stats: stats || {}
   };
 }
+
+// ==================== 白噪音后台播放（Offscreen Document） ====================
+// popup 关闭后由常驻的 offscreen 页面继续播放，声音不中断
+
+const OFFSCREEN_URL = 'offscreen.html';
+
+// 缓存最近一次播放指令，供 offscreen 页面就绪后重放
+let lastPlayCommand = null;
+let offscreenReady = false;
+async function ensureOffscreen() {
+  try {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
+    });
+    if (contexts.length > 0) return;
+  } catch (e) {
+    // getContexts 不可用时的降级：直接尝试创建，重复创建会失败但不影响播放
+  }
+  try {
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_URL,
+      reasons: ['AUDIO_PLAYBACK'],
+      justification: '在后台持续播放白噪音，popup 关闭后不中断'
+    });
+  } catch (e) {
+    // 已存在或创建失败，忽略
+  }
+}
+
+// 向 offscreen 发送播放指令
+async function sendToOffscreen(msg) {
+  await ensureOffscreen();
+  if (msg.action === 'play') lastPlayCommand = msg;
+  if (msg.action === 'stop') lastPlayCommand = null;
+  try {
+    chrome.runtime.sendMessage({ target: 'offscreen', ...msg });
+  } catch (e) {}
+}
+
+// offscreen 页面就绪后，重放最近的播放指令（应对刚创建的时序问题）
+chrome.runtime.onMessage.addListener((request) => {
+  if (request.action === 'offscreenReady') {
+    offscreenReady = true;
+    if (lastPlayCommand) {
+      setTimeout(() => {
+        try {
+          chrome.runtime.sendMessage({ target: 'offscreen', ...lastPlayCommand });
+        } catch (e) {}
+      }, 50);
+    }
+  }
+});
+
+// 统一的声音控制入口，供 popup 调用
+// cmd: 'play' | 'stop' | 'volume' | 'switch'
+async function controlSound(request) {
+  const { settings } = await chrome.storage.local.get('settings');
+  const s = settings || DEFAULT_SETTINGS;
+  const cmd = request.cmd;
+
+  if (cmd === 'stop') {
+    await sendToOffscreen({ action: 'stop' });
+    await chrome.storage.local.set({ soundPlaying: false });
+  } else if (cmd === 'volume') {
+    await sendToOffscreen({ action: 'volume', volume: request.volume });
+  } else {
+    // play / switch：构造当前选中音频的扩展内路径
+    const category = request.category || s.soundCategory;
+    const track = request.track || s.soundTrack;
+    const src = `audios/${category}/${track}.ogg`;
+    await sendToOffscreen({ action: 'play', src, volume: s.soundVolume });
+    await chrome.storage.local.set({ soundPlaying: true });
+  }
+}
+
+// Service Worker 启动/浏览器重启后，若之前处于播放状态则恢复后台播放
+async function restoreSoundIfNeeded() {
+  try {
+    const { soundPlaying, settings } = await chrome.storage.local.get(['soundPlaying', 'settings']);
+    if (soundPlaying) {
+      const s = settings || DEFAULT_SETTINGS;
+      await sendToOffscreen({
+        action: 'play',
+        src: `audios/${s.soundCategory}/${s.soundTrack}.ogg`,
+        volume: s.soundVolume
+      });
+    }
+  } catch (e) {}
+}
+
+chrome.runtime.onStartup.addListener(() => { restoreSoundIfNeeded(); });
+restoreSoundIfNeeded();

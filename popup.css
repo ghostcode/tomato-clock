@@ -189,6 +189,9 @@ body {
 }
 .btn-icon:hover { color: var(--text); background: var(--bg-hover); }
 .btn-icon.active { color: var(--accent); }
+/* 未播放时喇叭图标显示斜杠，播放时隐藏 */
+.btn-icon .sound-slash { display: block; }
+.btn-icon.active .sound-slash { display: none; }
 
 .btn-sm { padding: 4px 10px; font-size: 11px; }
 .btn-lg { padding: 12px 32px; font-size: 14px; }

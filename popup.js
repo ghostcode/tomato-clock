@@ -22,9 +22,8 @@ let stats = {};
 let timerInterval = null;
 let currentTab = 'timer';
 
-// 声音引擎：audioCtx 仅用于阶段提示音，白噪音用 HTML5 Audio 播放真实文件
+// 声音引擎：audioCtx 仅用于阶段提示音；白噪音交由 background 的 offscreen 页面播放
 let audioCtx = null;
-let audioEl = null;
 let isSoundPlaying = false;
 
 // ==================== 初始化 ====================
@@ -41,11 +40,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // 从 storage 加载状态
 async function loadState() {
-  const result = await chrome.storage.local.get(['timerState', 'settings', 'tasks', 'stats']);
+  const result = await chrome.storage.local.get(['timerState', 'settings', 'tasks', 'stats', 'soundPlaying']);
   if (result.timerState) timerState = result.timerState;
   if (result.settings) settings = { ...settings, ...result.settings };
   if (result.tasks) tasks = result.tasks;
   if (result.stats) stats = result.stats;
+  // 同步后台实际播放状态（popup 关闭期间可能已在后台开始/停止）
+  isSoundPlaying = !!result.soundPlaying;
 }
 
 // 保存状态到 storage
@@ -639,18 +640,18 @@ function getDayLabel(date, isToday) {
   return `周${days[date.getDay()]}`;
 }
 
-// ==================== 声音引擎（真实音频文件） ====================
+// ==================== 声音引擎（真实音频文件，后台播放） ====================
 function setupSound() {
-  // 创建循环播放的 Audio 元素
-  audioEl = new Audio();
-  audioEl.loop = true;
-  audioEl.volume = settings.soundVolume;
+  // 根据后台实际播放状态初始化按钮
+  document.getElementById('btnSound').classList.toggle('active', isSoundPlaying);
 
   document.getElementById('btnSound').addEventListener('click', () => {
     if (isSoundPlaying) {
       stopSound();
     } else {
+      settings.soundEnabled = true;
       startSound();
+      onSettingChanged();
     }
   });
 }
@@ -664,38 +665,27 @@ async function initAudio() {
   }
 }
 
-// 当前选中音频的扩展内路径
-function getSoundSrc() {
-  return chrome.runtime.getURL(`audios/${settings.soundCategory}/${settings.soundTrack}.ogg`);
+// 向 background 发送声音控制指令
+function sendSoundControl(cmd, extra = {}) {
+  chrome.runtime.sendMessage({ action: 'soundControl', cmd, ...extra }, () => {});
 }
 
 function startSound() {
   if (!settings.soundEnabled || isSoundPlaying) return;
-  if (!audioEl) return;
-  audioEl.src = getSoundSrc();
-  audioEl.volume = settings.soundVolume;
-  const p = audioEl.play();
-  if (p && p.catch) p.catch(() => {});
+  sendSoundControl('play', { category: settings.soundCategory, track: settings.soundTrack });
   document.getElementById('btnSound').classList.add('active');
   isSoundPlaying = true;
 }
 
 function stopSound() {
-  if (audioEl) {
-    audioEl.pause();
-    audioEl.currentTime = 0;
-  }
+  sendSoundControl('stop');
   document.getElementById('btnSound').classList.remove('active');
   isSoundPlaying = false;
 }
 
-// 切换/试听声音：重新加载当前选中的音频并播放
+// 切换/试听声音：让后台重新加载当前选中的音频并播放
 function playSelectedSound() {
-  if (!audioEl) return;
-  audioEl.src = getSoundSrc();
-  audioEl.volume = settings.soundVolume;
-  const p = audioEl.play();
-  if (p && p.catch) p.catch(() => {});
+  sendSoundControl('switch', { category: settings.soundCategory, track: settings.soundTrack });
   document.getElementById('btnSound').classList.add('active');
   isSoundPlaying = true;
 }
@@ -805,7 +795,7 @@ function setupSettings() {
   // 音量
   bindSlider('soundVolume', v => {
     settings.soundVolume = v / 100;
-    if (audioEl) audioEl.volume = settings.soundVolume;
+    sendSoundControl('volume', { volume: settings.soundVolume });
     onSettingChanged();
   });
 
@@ -983,6 +973,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.stats) {
     stats = changes.stats.newValue || {};
     needUpdate = true;
+  }
+  if (changes.soundPlaying) {
+    // 后台播放状态变化（如 popup 关闭期间开始/停止），同步按钮
+    isSoundPlaying = !!changes.soundPlaying.newValue;
+    document.getElementById('btnSound').classList.toggle('active', isSoundPlaying);
   }
 
   if (needUpdate) {
